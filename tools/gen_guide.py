@@ -793,21 +793,32 @@ def breadcrumb_ld(site: Site, trail) -> dict:
 
 
 # ────────────────────────────────────────────────────────── 날짜 파싱
-DATE_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
+DATE_RE = re.compile(r"(\d{2,4})[-.](\d{1,2})[-.](\d{1,2})")
+
+
+def _iso_day(y, mo, d):
+    """연·월·일을 ISO 표기로. 두 자리 연도(26)는 2000년대로 읽는다. 날짜가 아니면 None."""
+    y, mo, d = int(y), int(mo), int(d)
+    if y < 100:
+        y += 2000
+    if not (1 <= mo <= 12 and 1 <= d <= 31):
+        return None
+    return f"{y:04d}-{mo:02d}-{d:02d}"
 
 
 def parse_period(text):
-    """'2026-12-05(토)~12-13(일)' 같은 표기에서 (시작, 끝) ISO 날짜를 뽑는다. 못 뽑으면 None."""
+    """'2026-12-05(토)~12-13(일)', '2026.12.03 ~ 12.19', '26.12.17' 같은 표기에서 (시작, 끝) ISO 날짜를 뽑는다. 못 뽑으면 None."""
     if not text:
         return None, None
     t = re.sub(r"\([월화수목금토일]\)", "", str(text)).strip()
     m = DATE_RE.search(t)
     if not m:
         return None, None
-    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    if not (1 <= mo <= 12 and 1 <= d <= 31):
+    start = _iso_day(m.group(1), m.group(2), m.group(3))
+    if not start:
         return None, None
-    start = f"{y:04d}-{mo:02d}-{d:02d}"
+    y = int(start[:4])
+    mo = int(start[5:7])
     lead = t[: m.start()]
     rest = t[m.end():]
     if "~" in lead:
@@ -816,8 +827,10 @@ def parse_period(text):
         return start, None
     m2 = DATE_RE.search(rest)
     if m2:
-        return start, f"{int(m2.group(1)):04d}-{int(m2.group(2)):02d}-{int(m2.group(3)):02d}"
-    m3 = re.search(r"(\d{1,2})\s*[-월]\s*(\d{1,2})", rest)
+        end = _iso_day(m2.group(1), m2.group(2), m2.group(3))
+        if end:
+            return start, end
+    m3 = re.search(r"(\d{1,2})\s*[-월.]\s*(\d{1,2})", rest)
     if m3:
         mo2, d2 = int(m3.group(1)), int(m3.group(2))
         if 1 <= mo2 <= 12 and 1 <= d2 <= 31:
@@ -826,9 +839,23 @@ def parse_period(text):
     return start, None
 
 
+ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def period_dates(e):
+    """행사 dict 의 정규화 필드(a=시작, b=끝)를 먼저 쓰고, 없으면 period 문구를 읽는다."""
+    if isinstance(e, dict):
+        a = str(e.get("a") or "").strip()
+        b = str(e.get("b") or "").strip()
+        if ISO_DAY_RE.match(a):
+            return a, (b if ISO_DAY_RE.match(b) and b >= a else None)
+        return parse_period(e.get("period"))
+    return parse_period(e)
+
+
 def event_ld(e: dict) -> dict:
     o = {"@type": "Event", "name": e.get("name") or ""}
-    s, en = parse_period(e.get("period"))
+    s, en = period_dates(e)
     if s:
         o["startDate"] = s
     if en and (not s or en >= s):
@@ -1182,7 +1209,7 @@ def build_event_page(site: Site, tabs: list):
         body.append("</ul>")
     if not items:
         body.append('<p class="note">이 사이트에는 해당 자료가 아직 없습니다.</p>')
-    with_dates = [e for e in items if parse_period(e.get("period"))[0]]
+    with_dates = [e for e in items if period_dates(e)[0]]
     ld = itemlist_ld(h1, site.base + path, with_dates, event_ld)
     return path, title, desc, h1, lead, "\n".join(body), ld
 
@@ -1773,11 +1800,18 @@ def _routes_sections(bus):
 def build_bus_page(site: Site, tabs: list):
     path = "guide/bus/"
     secs = _routes_sections(site.bus) + routes_json_sections(site.routes_json)
-    title = f"{site.label} 버스·지하철 시간표 — 시내·마을버스 첫차 막차·정류장 | {site.label} 생활정보"
-    desc = (f"{site.label}를 지나는 시내·마을버스 노선과 정류장, 첫차·막차, 지하철역 첫차·막차와 출구 정보를 정리했습니다. "
-            f"버스·지하철 탈 때 바로 찾아볼 수 있게 표로 옮겼습니다.")
-    h1 = f"{site.label} 버스·지하철 노선표 — 첫차·막차·정류장"
-    lead = f"{site.label}를 지나는 시내·마을버스 노선과 정류장, 지하철역 첫차·막차입니다. 노선·경유지·첫차·막차를 표로 정리했습니다."
+    if site.subway:
+        title = f"{site.label} 버스·지하철 시간표 — 시내·마을버스 첫차 막차·정류장 | {site.label} 생활정보"
+        desc = (f"{site.label}를 지나는 시내·마을버스 노선과 정류장, 첫차·막차, 지하철역 첫차·막차와 출구 정보를 정리했습니다. "
+                f"버스·지하철 탈 때 바로 찾아볼 수 있게 표로 옮겼습니다.")
+        h1 = f"{site.label} 버스·지하철 노선표 — 첫차·막차·정류장"
+        lead = f"{site.label}를 지나는 시내·마을버스 노선과 정류장, 지하철역 첫차·막차입니다. 노선·경유지·첫차·막차를 표로 정리했습니다."
+    else:
+        title = f"{site.label} 버스 시간표 — 시내·마을버스 첫차 막차·정류장 | {site.label} 생활정보"
+        desc = (f"{site.label}를 지나는 시내·마을버스 노선과 정류장, 첫차·막차를 정리했습니다. "
+                f"버스 탈 때 바로 찾아볼 수 있게 표로 옮겼습니다.")
+        h1 = f"{site.label} 버스 노선표 — 첫차·막차·정류장"
+        lead = f"{site.label}를 지나는 시내·마을버스 노선과 정류장, 첫차·막차입니다. 노선·경유지·첫차·막차를 표로 정리했습니다."
     body = []
     if site.subway:
         rows = []
