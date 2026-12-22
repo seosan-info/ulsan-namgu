@@ -2122,12 +2122,12 @@ function kidTypeCount(kt){ return KIDS.filter(k => kidTypeOk(k, kt) && kidBandOk
 
 
 /* ── 비공개 방문 통계 (화면에는 아무것도 표시하지 않음) ──────────────
-   Firebase RTDB(site_stats/ulsan)에 누적 조회수·날짜별 조회수·탭 클릭 수만 남긴다.
+   Firebase RTDB(site_stats/ulsan-namgu)에 누적 조회수·날짜별 조회수·탭 클릭 수만 남긴다.
    실패해도 화면·콘솔에 아무 영향이 없도록 전부 try/catch + keepalive 로 보낸다.
    집계 제외: 자동 검증 브라우저(navigator.webdriver) · 로컬 파일(file:) ·
    ?notrack=1 로 한 번 설정하면 그 뒤로도 계속 빠지는 이 기기(localStorage 'site_notrack',
    해제는 ?track=1) · 예전 이름 ?me=1 / ?me=0 도 그대로 인정한다. */
-const STAT_URL = 'https://pickle-office-hwan-default-rtdb.asia-southeast1.firebasedatabase.app/site_stats/ulsan.json';
+const STAT_URL = 'https://pickle-office-hwan-default-rtdb.asia-southeast1.firebasedatabase.app/site_stats/ulsan-namgu.json';
 const STAT_ME_KEY = 'stat_ignore_me';   /* 예전 이름(?me=1) — 계속 인정 */
 const STAT_NT_KEY = 'site_notrack';     /* ?notrack=1 → 이 기기는 영구히 집계 제외 */
 function statQuery(){
@@ -2229,6 +2229,44 @@ function statTab(tab){
     statSend(o);
   }catch(e){}
 }
+
+/* ── 체류시간(dwell) 통계 — dwell-v1 (2026-12-22) ─────────────────────
+   visibilitychange(hidden) · pagehide 시점에 1회만 전송한다.
+   · 1~1800초 클램프(1초 미만 미전송, 1800초 초과는 1800초로)
+   · statOff()(?notrack=1·webdriver·file: 등) + 봇 UA 제외
+   · total/dwell_sec(초 합계)·total/dwell_cnt(횟수) / daily/{YYYY-MM-DD} 동일 누적
+   · PATCH .sv.increment 원자 증가 — 기존 statSend/statDay 재사용 */
+(function(){
+  var t0 = Date.now(), day0 = statDay(), sent = false;
+  function dwBot(){
+    try{
+      var u = navigator.userAgent || '';
+      return /googlebot|bingbot|msnbot|yandex|baiduspider|duckduckbot|applebot|petalbot|gptbot|claudebot|ccbot|amazonbot|twitterbot|slackbot|discordbot|telegrambot|facebookexternalhit|embedly|kakaotalk-scrap|whatsapp|daumoa|yeti|adsbot|mediapartners|google-inspectiontool|apis-google|storebot|bot\b|crawler|spider|slurp|archiver|wget|curl|headless|phantomjs|puppeteer|playwright|lighthouse|pagespeed|gtmetrix|bingpreview|python-requests|python-urllib|urllib|go-http-client|okhttp|node-fetch|axios|java\//i.test(u);
+    }catch(e){ return false; }
+  }
+  function dwSend(){
+    try{
+      if (sent) return;
+      if (statOff()) return;
+      if (dwBot()) return;
+      var sec = Math.floor((Date.now() - t0) / 1000);
+      if (sec < 1) return;
+      if (sec > 1800) sec = 1800;
+      sent = true;
+      var o = {};
+      o['total/dwell_sec'] = {'.sv':{increment:sec}};
+      o['total/dwell_cnt'] = {'.sv':{increment:1}};
+      o['daily/' + day0 + '/dwell_sec'] = {'.sv':{increment:sec}};
+      o['daily/' + day0 + '/dwell_cnt'] = {'.sv':{increment:1}};
+      statSend(o);
+    }catch(e){}
+  }
+  try{
+    document.addEventListener('visibilitychange', function(){ if (document.visibilityState === 'hidden') dwSend(); });
+    window.addEventListener('pagehide', dwSend);
+  }catch(e){}
+})();
+
 
 const el = {
   q: document.getElementById('q'),
